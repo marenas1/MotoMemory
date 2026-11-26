@@ -6,15 +6,32 @@ Supabase PostgreSQL, and private Supabase Storage for the manual PDF.
 
 ## Confirmed tools
 
-The project uses Node.js 20.9 or newer and npm. Poppler and Tesseract are also
-needed when uploading or locally validating the scanned manual. Check them
-before a manual acceptance run:
+The project uses Node.js 20.9 or newer and npm. Manual ingestion also uses
+Poppler and a local CPU Docling environment. Tesseract remains useful for the
+separate legacy capability script.
+
+Create the Docling environment with Python 3.13 and uv:
+
+```bash
+uv venv --python 3.13 ~/.local/share/motomemory/docling
+uv pip install --python ~/.local/share/motomemory/docling/bin/python --index-strategy unsafe-best-match \
+  --index https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple \
+  'docling-slim[format-pdf,models-local,feat-ocr-rapidocr,cli]==2.153.0' \
+  rtree scipy onnxruntime
+```
+
+Docling downloads its free local models on first use. The PDF is processed
+locally. The environment lives outside the project tree; production ingestion hosts need
+the same dependencies and local model files. `MOTOMEMORY_DOCLING_COMMAND`
+and `MOTOMEMORY_DOCLING_PYTHON` can point to a different installation.
+Check the required tools before an ingestion run:
 
 ```bash
 node --version
 npm --version
 pdftoppm -v
 tesseract --version
+~/.local/share/motomemory/docling/bin/docling --version
 ```
 
 ## Environment variables
@@ -31,6 +48,8 @@ cp .env.example .env.local
 | `SUPABASE_PROJECT_URL` | Server-only configuration | Supabase Storage base URL |
 | `SUPABASE_SERVICE_ROLE_KEY` | Server-only secret | Private Storage operations for the manual PDF |
 | `SUPABASE_STORAGE_BUCKET` | Server-only configuration | Private manual bucket; normally `manuals` |
+| `MOTOMEMORY_DOCLING_COMMAND` | Server-only optional | Docling CLI path; defaults to `~/.local/share/motomemory/docling/bin/docling` |
+| `MOTOMEMORY_DOCLING_PYTHON` | Server-only optional | Python in the same Docling environment |
 | `MOTOMEMORY_RUNTIME_MODE` | Server-only configuration | `owner` for local editing; `readonly` for deployments; missing or invalid means `readonly` |
 | `MOTOMEMORY_TRUSTED_CLIENT_IP_HEADER` | Server-only deployment configuration | Header overwritten by the trusted production proxy |
 | `MOTOMEMORY_PUBLIC_SEARCH_PER_MINUTE` | Server-only public policy | Search limit; default `60` per minute per IP |
@@ -93,6 +112,10 @@ supabase/migrations/009_phase4_public_rate_limits.sql
 supabase/migrations/010_phase4_owner_login_rate_limits.sql
 supabase/migrations/011_seed_acquisition_checkup.sql
 supabase/migrations/012_fix_public_rate_limit_function.sql
+supabase/migrations/013_docling_manual_schedule.sql
+supabase/migrations/014_manual_time_intervals.sql
+supabase/migrations/015_time_rule_compatibility.sql
+supabase/migrations/016_checkpoint_rule_compatibility.sql
 ```
 
 Migrations `001`–`007` contain the live motorcycle, manual, OCR, facts, and
@@ -100,6 +123,15 @@ history state. Migration `009` provides public-read abuse counters. Migration
 `010` is retained history for an earlier owner-login design and is dormant.
 Migration `011` seeds the owner-reported general checkup at 18,000 miles for
 active maintenance items without existing service history.
+Migration `013` adds structured table schedules and checkpoint data without
+removing existing records.
+Migration `014` adds month-only service intervals without inventing a mileage
+interval.
+Migrations `015` and `016` mark month-only and fixed-checkpoint rules for
+schedule-aware readers while hiding them from older deployed readers that
+cannot interpret them. They appear in the updated app and are absent from the
+older deployment until that deployment is updated. Their compatibility flags
+represent active rules even though their legacy status is `disabled`.
 Migration `008` is retained history from an earlier identity/projection design;
 its legacy tables are dormant and the current application does not consult
 them. Do not delete, rewrite, reorder, or reset applied migrations on the
@@ -144,7 +176,8 @@ Keep the real scanned PDF outside the repository, for example:
 /absolute/path/to/owner/67-page-gs750-manual.pdf
 ```
 
-The local capability command exercises selected pages:
+The following legacy Tesseract capability command exercises selected pages;
+it is not the Docling ingestion workflow:
 
 ```bash
 npm run manual:capability -- /absolute/path/to/owner/67-page-gs750-manual.pdf \
@@ -165,6 +198,22 @@ printed-page labels, rejects byte-for-byte duplicate uploads, and allows the
 owner to retry incomplete pages. Record page count, SHA-256, failed pages,
 searchable pages, extracted facts, and retrieval evaluation outside Git using
 the [Phase 2 acceptance template](./PHASE_2_ACCEPTANCE_RECORD_TEMPLATE.md).
+
+Use **Reprocess manual** in owner mode to convert existing pages with Docling.
+Pages already processed by the current engine are retained on retry; pages
+from the previous engine are converted. If replacement of an existing page
+fails, its previous page and chunks remain available and the document reports
+a failed processing attempt. Source PDF page 28 and 29 symbol crops are
+enabled only for the GS750 manual used in the evaluation, identified by its
+SHA-256. Other documents use Docling without that manual-specific rule.
+
+Schedule checkpoints are fixed mileage/month pairs from the manual, not a
+repeating distance interval. The original in-service date is not known, so the
+application cannot calculate the month-based due date. It reports a mileage
+checkpoint as due or overdue when applicable; otherwise the combined status is
+unknown. It does not invent checkpoints beyond the end of the manual table.
+Time-only replacement intervals can calculate a due date from a recorded
+service date; their due dates remain unknown until a dated service is recorded.
 
 ## Validation commands
 

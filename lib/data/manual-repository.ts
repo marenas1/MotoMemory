@@ -61,6 +61,7 @@ interface ManualPageRow extends QueryResultRow {
   error_message: string | null;
   ocr_engine: string | null;
   processed_at: Date | null;
+  table_schedule: ManualPageRecord["tableSchedule"];
 }
 
 interface ManualChunkRow extends QueryResultRow {
@@ -81,8 +82,8 @@ interface MaintenanceRow extends QueryResultRow {
   motorcycle_id: string;
   name: string;
   interval_value: string;
-  interval_unit: "mi" | "km";
-  interval_miles: string;
+  interval_unit: "mi" | "km" | "months";
+  interval_miles: string | null;
   due_window_miles: string;
   status: "active";
   source: string;
@@ -94,6 +95,7 @@ interface MaintenanceRow extends QueryResultRow {
   source_ocr_context: string | null;
   origin: "ocr" | "rider_corrected" | null;
   corrected_at: Date | null;
+  schedule_checkpoints: ManualMaintenanceFactInput["scheduleCheckpoints"];
 }
 
 interface ManualProgressRow extends QueryResultRow {
@@ -170,6 +172,7 @@ function mapManualPage(row: ManualPageRow): ManualPageRecord {
     errorMessage: row.error_message,
     ocrEngine: row.ocr_engine,
     processedAt: row.processed_at?.toISOString() ?? null,
+    tableSchedule: row.table_schedule ?? null,
   };
 }
 
@@ -202,7 +205,8 @@ function mapMaintenanceFact(row: MaintenanceRow): ManualMaintenanceFactRecord {
     name: row.name,
     intervalValue: parsePositiveNumber(row.interval_value),
     intervalUnit: row.interval_unit,
-    intervalMiles: parsePositiveNumber(row.interval_miles),
+    intervalMiles: row.interval_miles === null ? null : parsePositiveNumber(row.interval_miles),
+    scheduleCheckpoints: row.schedule_checkpoints ?? null,
     dueWindowMiles: parseNonNegativeNumber(row.due_window_miles),
     status: row.status,
     source: row.source,
@@ -223,9 +227,9 @@ function mapMaintenanceFact(row: MaintenanceRow): ManualMaintenanceFactRecord {
 
 function maintenanceFactColumns(): string {
   return `id, motorcycle_id, name, interval_value, interval_unit,
-          interval_miles, due_window_miles, status, source, notes,
+          interval_miles, due_window_miles, case when time_rule_active or checkpoint_rule_active then 'active' else status end as status, source, notes,
           source_manual_id, source_page_start, source_page_end,
-          source_printed_page_label, source_ocr_context, origin, corrected_at`;
+          source_printed_page_label, source_ocr_context, origin, corrected_at, schedule_checkpoints`;
 }
 
 function parseCount(value: string | number): number {
@@ -571,7 +575,7 @@ const postgresManualRepository: ManualRepository = {
       const result = await getDatabasePool().query<ManualPageRow>(
         `select id, manual_id, page_number, printed_page_label,
                 extracted_text, extraction_status, error_message,
-                ocr_engine, processed_at
+                ocr_engine, processed_at, table_schedule
            from public.manual_pages p
           where p.manual_id = $1
             and exists (select 1 from public.manual_documents d
@@ -607,19 +611,20 @@ const postgresManualRepository: ManualRepository = {
       const pageResult = await client.query<ManualPageRow>(
         `insert into public.manual_pages (
            manual_id, page_number, printed_page_label, extracted_text,
-           extraction_status, error_message, ocr_engine, processed_at
+           extraction_status, error_message, ocr_engine, processed_at, table_schedule
          )
-         values ($1, $2, $3, $4, $5, $6, $7, now())
+         values ($1, $2, $3, $4, $5, $6, $7, now(), $8::jsonb)
          on conflict (manual_id, page_number) do update set
            printed_page_label = excluded.printed_page_label,
            extracted_text = excluded.extracted_text,
            extraction_status = excluded.extraction_status,
            error_message = excluded.error_message,
            ocr_engine = excluded.ocr_engine,
+           table_schedule = excluded.table_schedule,
            processed_at = excluded.processed_at
          returning id, manual_id, page_number, printed_page_label,
                    extracted_text, extraction_status, error_message,
-                   ocr_engine, processed_at`,
+                   ocr_engine, processed_at, table_schedule`,
         [
           manualId,
           page.pageNumber,
@@ -628,6 +633,7 @@ const postgresManualRepository: ManualRepository = {
           page.extractionStatus,
           page.errorMessage,
           page.ocrEngine,
+          page.tableSchedule ? JSON.stringify(page.tableSchedule) : null,
         ],
       );
 
@@ -765,7 +771,7 @@ const postgresManualRepository: ManualRepository = {
            from public.maintenance_definitions
           where source_manual_id = $1
             and motorcycle_id = $2
-            and status = 'active'
+            and (status = 'active' or time_rule_active or checkpoint_rule_active)
           order by source_page_start asc, name asc`,
         [manualId, scope.motorcycleId],
       );
@@ -794,14 +800,6 @@ const postgresManualRepository: ManualRepository = {
         throw new AppError("MANUAL_NOT_FOUND", "The manual was not found.", 404);
       }
 
-      await client.query(
-        `delete from public.maintenance_definitions
-          where motorcycle_id = $1
-            and source_manual_id = $2
-            and origin = 'ocr'`,
-        [motorcycleId, manualId],
-      );
-
       for (const fact of facts) {
         const normalized = normalizeMaintenanceFactCorrection(fact);
         await client.query(
@@ -809,10 +807,11 @@ const postgresManualRepository: ManualRepository = {
              motorcycle_id, name, interval_value, interval_unit,
              interval_miles, due_window_miles, status, source, notes,
              source_manual_id, source_page_start, source_page_end,
-             source_printed_page_label, source_ocr_context, origin
+             source_printed_page_label, source_ocr_context, origin, schedule_checkpoints, time_rule_active, checkpoint_rule_active
            )
-           values ($1, $2, $3, $4, $5, $5, 'active', 'manual_ocr', $6,
-                   $7, $8, $9, $10, $11, 'ocr')
+           values ($1, $2, $3, $4, $5::numeric, coalesce($5::numeric, 0),
+                   case when $4 = 'months' or $12::jsonb is not null then 'disabled' else 'active' end, 'manual_ocr', $6,
+                   $7, $8, $9, $10, $11, 'ocr', $12::jsonb, ($4 = 'months'), ($12::jsonb is not null))
            on conflict (motorcycle_id, name) do update set
              interval_value = case
                when public.maintenance_definitions.origin = 'rider_corrected'
@@ -833,6 +832,17 @@ const postgresManualRepository: ManualRepository = {
                when public.maintenance_definitions.origin = 'rider_corrected'
                then public.maintenance_definitions.due_window_miles
                else excluded.due_window_miles
+             end,
+             status = case when public.maintenance_definitions.origin = 'rider_corrected'
+               then public.maintenance_definitions.status else excluded.status end,
+             time_rule_active = case when public.maintenance_definitions.origin = 'rider_corrected'
+               then public.maintenance_definitions.time_rule_active else excluded.time_rule_active end,
+             checkpoint_rule_active = case when public.maintenance_definitions.origin = 'rider_corrected'
+               then public.maintenance_definitions.checkpoint_rule_active else excluded.checkpoint_rule_active end,
+             schedule_checkpoints = case
+               when public.maintenance_definitions.origin = 'rider_corrected'
+               then public.maintenance_definitions.schedule_checkpoints
+               else excluded.schedule_checkpoints
              end,
              source = 'manual_ocr',
              notes = case
@@ -863,9 +873,20 @@ const postgresManualRepository: ManualRepository = {
             fact.sourcePageEnd,
             fact.sourcePrintedPageLabel,
             fact.rawOcrContext,
+            fact.scheduleCheckpoints ? JSON.stringify(fact.scheduleCheckpoints) : null,
           ],
         );
       }
+
+      // Keep definition IDs stable: service records reference them. Retire
+      // obsolete extracted rows rather than deleting them and detaching history.
+      await client.query(
+        `update public.maintenance_definitions
+            set status = 'disabled', time_rule_active = false, checkpoint_rule_active = false
+          where motorcycle_id = $1 and source_manual_id = $2
+            and origin = 'ocr' and not (name = any($3::text[]))`,
+        [motorcycleId, manualId, facts.map((fact) => fact.name)],
+      );
 
       await client.query(
         "select public.disable_provisional_maintenance_if_manual_fact_exists($1, $2)",
@@ -892,7 +913,7 @@ const postgresManualRepository: ManualRepository = {
             where id = $1
               and motorcycle_id = $2
               and source_manual_id = $3
-              and status = 'active'
+              and (status = 'active' or time_rule_active or checkpoint_rule_active)
             for update`,
           [factId, motorcycleId, manualId],
         );
@@ -917,10 +938,16 @@ const postgresManualRepository: ManualRepository = {
               set name = $4,
                   interval_value = $5,
                   interval_unit = $6,
-                  interval_miles = $7,
-                  due_window_miles = $7,
+                  interval_miles = $7::numeric,
+                  due_window_miles = coalesce($7::numeric, 0),
                   notes = $8,
                   origin = 'rider_corrected',
+                  status = case when $6 = 'months' or (schedule_checkpoints is not null and interval_value = $5 and interval_unit = $6) then 'disabled' else 'active' end,
+                  time_rule_active = ($6 = 'months'),
+                  checkpoint_rule_active = (schedule_checkpoints is not null and interval_value = $5 and interval_unit = $6),
+                  schedule_checkpoints = case
+                    when interval_value = $5 and interval_unit = $6
+                    then schedule_checkpoints else null end,
                   corrected_at = now()
             where id = $1
               and motorcycle_id = $2

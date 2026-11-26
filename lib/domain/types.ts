@@ -8,7 +8,12 @@
 
 export type MileageUnit = "mi";
 
-export type MaintenanceIntervalUnit = "mi" | "km";
+export type MaintenanceIntervalUnit = "mi" | "km" | "months";
+
+export interface ManualScheduleCheckpoint {
+  miles: number;
+  months: number;
+}
 
 export type MaintenanceFactOrigin = "ocr" | "rider_corrected";
 
@@ -79,7 +84,8 @@ export interface MaintenanceDefinition {
   name: string;
   intervalValue?: number;
   intervalUnit?: MaintenanceIntervalUnit;
-  intervalMiles: number;
+  intervalMiles: number | null;
+  scheduleCheckpoints?: ManualScheduleCheckpoint[] | null;
   dueWindowMiles: number;
   status: MaintenanceDefinitionStatus;
   source: string;
@@ -110,9 +116,13 @@ export interface MaintenanceOutlookItem {
   intervalValue?: number | null;
   intervalUnit?: MaintenanceIntervalUnit | null;
   intervalMiles: number | null;
+  scheduleCheckpoints?: ManualScheduleCheckpoint[] | null;
+  scheduleTimeLimitUncalculated?: boolean;
   lastServiceRecordId: string | null;
   lastServiceMileage: number | null;
   dueMileage: number | null;
+  dueDate?: string | null;
+  lastServiceDate?: string | null;
   remainingMiles: number | null;
   status: MaintenanceOutlookStatus;
   source: string | null;

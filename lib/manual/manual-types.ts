@@ -1,6 +1,7 @@
 import type {
   MaintenanceFactOrigin,
   MaintenanceIntervalUnit,
+  ManualScheduleCheckpoint,
   MotorcycleOverview,
 } from "@/lib/domain/types";
 
@@ -17,12 +18,21 @@ export interface PdfReader {
 
 export interface OcrContext {
   pageNumber: number;
+  pdfPath?: string;
+  manualSha256?: string;
 }
 
 export interface OcrResult {
   pageNumber: number;
   text: string;
   engine: string;
+  tableSchedule?: ManualTableScheduleRow[];
+}
+
+export interface ManualTableScheduleRow {
+  name: string;
+  action: "inspect" | "clean" | "replace" | "tighten" | "adjust";
+  checkpoints: ManualScheduleCheckpoint[];
 }
 
 export interface OcrAdapter {
@@ -48,6 +58,7 @@ export interface ManualPageRecord {
   errorMessage: string | null;
   ocrEngine: string | null;
   processedAt: string | null;
+  tableSchedule?: ManualTableScheduleRow[] | null;
 }
 
 export interface ManualChunkRecord {
@@ -106,6 +117,7 @@ export interface ManualPageUpsertInput {
   extractionStatus: ManualPageExtractionStatus;
   errorMessage: string | null;
   ocrEngine: string | null;
+  tableSchedule?: ManualTableScheduleRow[] | null;
 }
 
 export interface ManualChunkInput {
@@ -122,13 +134,14 @@ export interface ManualMaintenanceFactInput {
   name: string;
   intervalValue: number;
   intervalUnit: MaintenanceIntervalUnit;
-  intervalMiles: number;
+  intervalMiles: number | null;
   notes: string | null;
   sourceManualId: string;
   sourcePageStart: number;
   sourcePageEnd: number;
   sourcePrintedPageLabel: string | null;
   rawOcrContext: string;
+  scheduleCheckpoints?: ManualScheduleCheckpoint[] | null;
 }
 
 export interface ManualMaintenanceFactRecord {
@@ -137,7 +150,8 @@ export interface ManualMaintenanceFactRecord {
   name: string;
   intervalValue: number;
   intervalUnit: MaintenanceIntervalUnit;
-  intervalMiles: number;
+  intervalMiles: number | null;
+  scheduleCheckpoints?: ManualScheduleCheckpoint[] | null;
   dueWindowMiles: number;
   status: "active";
   source: string;

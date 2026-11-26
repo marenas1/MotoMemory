@@ -12,6 +12,7 @@ function formatSource(value: string | null): string {
 }
 
 function formatInterval(item: MaintenanceOutlookItem): string {
+  if (item.scheduleCheckpoints?.length) return item.scheduleCheckpoints.map((point) => `${point.miles.toLocaleString()} mi / ${point.months} mo`).join(" · ");
   const value = item.intervalValue ?? item.intervalMiles;
   const unit = item.intervalUnit ?? "mi";
   if (value === null) return "Unknown";
@@ -49,19 +50,17 @@ function sourcePageLabel(item: MaintenanceOutlookItem): string | null {
 
 function lastServiceLabel(item: MaintenanceOutlookItem): string {
   if (item.status === "not_recorded") return "Not recorded";
+  if (item.intervalUnit === "months") return item.lastServiceDate ?? "Date not recorded";
   return formatMiles(item.lastServiceMileage, "Unavailable");
 }
 
 function targetLabel(item: MaintenanceOutlookItem): string {
-  return item.status === "unknown"
-    ? "Unavailable"
-    : formatMiles(item.dueMileage, "Unavailable");
+  if (item.intervalUnit === "months") return item.dueDate ?? "Unavailable";
+  return formatMiles(item.dueMileage, "Unavailable");
 }
 
 function remainingLabel(item: MaintenanceOutlookItem): string {
-  return item.status === "unknown"
-    ? "Unavailable"
-    : formatMiles(item.remainingMiles, "Unavailable");
+  return formatMiles(item.remainingMiles, "Unavailable");
 }
 
 function serviceRecordHref(item: MaintenanceOutlookItem): string | null {
@@ -113,11 +112,11 @@ function MaintenanceOutlookCard({
           <dd>{formatMiles(item.currentMileage)}</dd>
         </div>
         <div>
-          <dt>Interval</dt>
+          <dt>{item.scheduleCheckpoints?.length ? "Manual checkpoints" : "Interval"}</dt>
           <dd>{formatInterval(item)}</dd>
         </div>
         <div>
-          <dt>Last service mileage</dt>
+          <dt>{item.intervalUnit === "months" ? "Last service date" : "Last service mileage"}</dt>
           <dd>{lastServiceLabel(item)}</dd>
         </div>
         {hasHistory ? (
@@ -126,10 +125,12 @@ function MaintenanceOutlookCard({
               <dt>Next target</dt>
               <dd>{targetLabel(item)}</dd>
             </div>
-            <div>
-              <dt>Remaining distance</dt>
-              <dd>{remainingLabel(item)}</dd>
-            </div>
+            {item.intervalUnit !== "months" ? (
+              <div>
+                <dt>Remaining distance</dt>
+                <dd>{remainingLabel(item)}</dd>
+              </div>
+            ) : null}
           </>
         ) : null}
       </dl>
@@ -153,7 +154,16 @@ function MaintenanceOutlookCard({
           Record the completed service to calculate a personalized target.
         </p>
       ) : null}
-      {item.status === "unknown" ? (
+      {item.scheduleTimeLimitUncalculated ? (
+        <p className="provisional-note">The manual also sets month limits from the original in-service date. That date is not available, so the time-based due status cannot be calculated.</p>
+      ) : null}
+      {item.scheduleCheckpoints?.length && hasHistory && item.dueMileage === null ? (
+        <p className="provisional-note">The extracted table has no later mileage checkpoint for the recorded service. The manual may contain further instructions.</p>
+      ) : null}
+      {item.status === "unknown" && item.intervalUnit === "months" ? (
+        <p className="provisional-note">Record the date of the most recent service to calculate the next due date.</p>
+      ) : null}
+      {item.status === "unknown" && !item.scheduleTimeLimitUncalculated && item.intervalUnit !== "months" ? (
         <p className="provisional-note">
           Correct the mileage, interval, or service history inputs to calculate a target.
         </p>

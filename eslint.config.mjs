@@ -6,6 +6,7 @@ export default defineConfig([
   globalIgnores([
     ".next/**",
     "node_modules/**",
+    ".venv-docling/**",
     "out/**",
     "next-env.d.ts",
   ]),

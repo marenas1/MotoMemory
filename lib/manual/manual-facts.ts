@@ -42,7 +42,7 @@ export interface NormalizedMaintenanceFactCorrection {
   name: string;
   intervalValue: number;
   intervalUnit: MaintenanceIntervalUnit;
-  intervalMiles: number;
+  intervalMiles: number | null;
   notes: string | null;
 }
 
@@ -53,7 +53,8 @@ function parseNumber(value: string): number {
 export function intervalToMiles(
   intervalValue: number,
   intervalUnit: MaintenanceIntervalUnit,
-): number {
+): number | null {
+  if (intervalUnit === "months") return null;
   return intervalUnit === "km" ? intervalValue * 0.621371192 : intervalValue;
 }
 
@@ -80,8 +81,11 @@ export function normalizeMaintenanceFactCorrection(input: {
     );
   }
 
-  if (input.intervalUnit !== "mi" && input.intervalUnit !== "km") {
-    throw new ManualValidationError("Maintenance interval unit must be mi or km.");
+  if (input.intervalUnit !== "mi" && input.intervalUnit !== "km" && input.intervalUnit !== "months") {
+    throw new ManualValidationError("Maintenance interval unit must be mi, km, or months.");
+  }
+  if (input.intervalUnit === "months" && (!Number.isInteger(input.intervalValue) || input.intervalValue > 1200)) {
+    throw new ManualValidationError("Month intervals must be whole numbers between 1 and 1200.");
   }
 
   const notes = input.notes?.trim() || null;
@@ -302,7 +306,7 @@ function appendFact(
   }
 
   const existing = facts[existingIndex];
-  if (existing && fact.intervalMiles > existing.intervalMiles) {
+  if (existing && (fact.intervalMiles ?? 0) > (existing.intervalMiles ?? 0)) {
     facts[existingIndex] = fact;
   }
 }
@@ -401,7 +405,11 @@ export function extractManualMaintenanceFacts(
       continue;
     }
 
-    const lines = page.extractedText.split(/\r?\n/).map(normalizeLine).filter(Boolean);
+    // Grid cells contain column headings and repeated merged-cell values;
+    // sentence-based interval matching cannot associate these safely. Table
+    // schedules are imported from their structured page data instead.
+    const lines = page.extractedText.split(/\r?\n/).map(normalizeLine)
+      .filter((line) => Boolean(line) && !line.startsWith("|"));
     let previousSubject: string | null = null;
     for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
       previousSubject = processLineIntervals(

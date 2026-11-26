@@ -43,8 +43,9 @@ interface MaintenanceDefinitionRow extends QueryResultRow {
   motorcycle_id: string;
   name: string;
   interval_value: string | number | null;
-  interval_unit: "mi" | "km" | null;
-  interval_miles: string | number;
+  interval_unit: "mi" | "km" | "months" | null;
+  interval_miles: string | number | null;
+  schedule_checkpoints: MaintenanceDefinition["scheduleCheckpoints"];
   due_window_miles: string | number;
   status: "active";
   source: string;
@@ -120,7 +121,8 @@ function mapMaintenanceDefinition(
         ? undefined
         : parseDatabaseNumber(row.interval_value, "maintenance interval"),
     intervalUnit: row.interval_unit ?? "mi",
-    intervalMiles: parseDatabaseNumber(row.interval_miles, "maintenance interval"),
+    intervalMiles: row.interval_miles === null ? null : parseDatabaseNumber(row.interval_miles, "maintenance interval"),
+    scheduleCheckpoints: row.schedule_checkpoints ?? null,
     dueWindowMiles: parseDatabaseNumber(row.due_window_miles, "maintenance due window"),
     status: row.status,
     source: row.source,
@@ -243,13 +245,13 @@ const postgresMaintenanceRecordRepository: MaintenanceRecordRepository = {
     try {
       const result = await getDatabasePool().query<MaintenanceDefinitionRow>(
         `select id, motorcycle_id, name, interval_value, interval_unit,
-                interval_miles, due_window_miles, status, source, notes,
+                interval_miles, due_window_miles, case when time_rule_active or checkpoint_rule_active then 'active' else status end as status, source, notes, schedule_checkpoints,
                 source_manual_id, source_page_start, source_page_end,
                 source_printed_page_label, source_ocr_context, origin,
                 corrected_at
            from public.maintenance_definitions
           where motorcycle_id = $1
-            and status = 'active'
+            and (status = 'active' or time_rule_active or checkpoint_rule_active)
           order by interval_miles asc, name asc`,
         [motorcycleId],
       );

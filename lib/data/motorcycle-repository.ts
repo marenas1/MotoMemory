@@ -34,8 +34,9 @@ type MaintenanceRow = QueryResultRow & {
   motorcycle_id: string;
   name: string;
   interval_value: string | null;
-  interval_unit: "mi" | "km" | null;
-  interval_miles: string;
+  interval_unit: "mi" | "km" | "months" | null;
+  interval_miles: string | null;
+  schedule_checkpoints: MaintenanceDefinition["scheduleCheckpoints"];
   due_window_miles: string;
   status: "active";
   source: string;
@@ -93,7 +94,8 @@ function mapMaintenance(row: MaintenanceRow): MaintenanceDefinition {
     intervalValue:
       row.interval_value === null ? undefined : parseNumeric(row.interval_value),
     intervalUnit: row.interval_unit ?? "mi",
-    intervalMiles: parseNumeric(row.interval_miles),
+    intervalMiles: row.interval_miles === null ? null : parseNumeric(row.interval_miles),
+    scheduleCheckpoints: row.schedule_checkpoints ?? null,
     dueWindowMiles: parseNumeric(row.due_window_miles),
     status: row.status,
     source: row.source,
@@ -177,13 +179,13 @@ const postgresRepository: MotorcycleRepository = {
 
       const maintenanceResult = await database.query<MaintenanceRow>(
         `select id, motorcycle_id, name, interval_value, interval_unit,
-                interval_miles, due_window_miles, status, source, notes,
+                interval_miles, due_window_miles, case when time_rule_active or checkpoint_rule_active then 'active' else status end as status, source, notes, schedule_checkpoints,
                 source_manual_id, source_page_start, source_page_end,
                 source_printed_page_label, source_ocr_context, origin,
                 corrected_at
            from public.maintenance_definitions
           where motorcycle_id = $1
-            and status = 'active'
+            and (status = 'active' or time_rule_active or checkpoint_rule_active)
           order by interval_miles asc, name asc`,
         [motorcycleId],
       );

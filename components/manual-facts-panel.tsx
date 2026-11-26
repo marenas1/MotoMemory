@@ -24,6 +24,7 @@ function apiErrorMessage(payload: unknown, fallback: string): string {
 }
 
 function intervalLabel(fact: ManualMaintenanceFactRecord): string {
+  if (fact.scheduleCheckpoints?.length) return fact.scheduleCheckpoints.map((point) => `${point.miles.toLocaleString()} mi / ${point.months} mo`).join(" · ");
   return `${fact.intervalValue.toLocaleString()} ${fact.intervalUnit}`;
 }
 
@@ -100,6 +101,9 @@ function FactCorrectionForm({
         Task
         <input value={name} onChange={(event) => setName(event.target.value)} maxLength={200} />
       </label>
+      {fact.scheduleCheckpoints?.length ? (
+        <p className="muted-copy">Changing the interval replaces this checkpoint schedule with a repeating interval.</p>
+      ) : null}
       <div className="manual-fact-correction-row">
         <label>
           Interval
@@ -113,9 +117,10 @@ function FactCorrectionForm({
         </label>
         <label>
           Unit
-          <select value={intervalUnit} onChange={(event) => setIntervalUnit(event.target.value as "mi" | "km")}>
+          <select value={intervalUnit} onChange={(event) => setIntervalUnit(event.target.value as "mi" | "km" | "months")}>
             <option value="mi">mi</option>
             <option value="km">km</option>
+            <option value="months">months</option>
           </select>
         </label>
       </div>

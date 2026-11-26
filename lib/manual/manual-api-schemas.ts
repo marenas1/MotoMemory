@@ -43,8 +43,9 @@ const manualFactSchema = z
     motorcycleId: z.string().min(1),
     name: z.string().min(1),
     intervalValue: z.number().positive(),
-    intervalUnit: z.enum(["mi", "km"]),
-    intervalMiles: z.number().positive(),
+    intervalUnit: z.enum(["mi", "km", "months"]),
+    intervalMiles: z.number().positive().nullable(),
+    scheduleCheckpoints: z.array(z.object({ miles: z.number().positive(), months: z.number().positive() }).strict()).nullable().optional(),
     dueWindowMiles: z.number().nonnegative(),
     status: z.literal("active"),
     source: z.string().min(1),
@@ -64,7 +65,7 @@ export const manualFactCorrectionRequestSchema = z
   .object({
     name: z.string().trim().min(1).max(200).optional(),
     intervalValue: z.number().finite().positive().max(1_000_000).optional(),
-    intervalUnit: z.enum(["mi", "km"]).optional(),
+    intervalUnit: z.enum(["mi", "km", "months"]).optional(),
     notes: z.string().trim().max(2_000).nullable().optional(),
   })
   .strict()

@@ -18,7 +18,7 @@ import type {
   PdfReader,
 } from "@/lib/manual/manual-types";
 import { extractManualMaintenanceFacts } from "@/lib/manual/manual-facts";
-import { TesseractCliOcrAdapter } from "@/lib/manual/ocr";
+import { DoclingOcrAdapter } from "@/lib/manual/docling";
 import { buildPageProvenance } from "@/lib/manual/page-provenance";
 import { createLocalPdfReader } from "@/lib/manual/pdf-reader";
 import { AppError } from "@/lib/server/errors";
@@ -112,7 +112,7 @@ async function processStoredManual(
 
     for (let pageNumber = 1; pageNumber <= document.pageCount; pageNumber += 1) {
       const existingPage = existingPages.get(pageNumber);
-      if (existingPage && isAvailablePage(existingPage)) {
+      if (existingPage && isAvailablePage(existingPage) && existingPage.ocrEngine === dependencies.ocr.name) {
         continue;
       }
 
@@ -126,6 +126,8 @@ async function processStoredManual(
 
         const ocrResult = await dependencies.ocr.recognize(image, {
           pageNumber,
+          pdfPath,
+          manualSha256: document.sha256,
         });
         if (ocrResult.pageNumber !== pageNumber) {
           throw new Error(
@@ -151,6 +153,7 @@ async function processStoredManual(
               ? null
               : "No searchable text detected on this page.",
             ocrEngine: ocrResult.engine,
+            tableSchedule: ocrResult.tableSchedule ?? null,
           },
           hasSearchableText
             ? createPageChunks(provenance, `${ocrResult.engine}:v1`)
@@ -158,6 +161,9 @@ async function processStoredManual(
         );
       } catch (error) {
         failedPages.push(pageNumber);
+        // Preserve the previous source and search evidence if a replacement
+        // processor fails. A retry can try the new engine again.
+        if (existingPage && isAvailablePage(existingPage)) continue;
         await dependencies.repository.savePageWithChunks(
           scope,
           document.id,
@@ -180,11 +186,59 @@ async function processStoredManual(
         document.id,
         document.motorcycleId,
         pages,
+      ).filter((fact) =>
+        fact.name.length <= 80 &&
+        /^(?:adjust|change|check|clean|inspect|install|lubricate|maintain|refill|remove|repair|replace|service|tighten)\b/i.test(fact.name),
       );
+      const scheduleFacts = pages.flatMap((page) => (page.tableSchedule ?? []).map((row) => ({
+        name: `${row.action[0].toUpperCase()}${row.action.slice(1)} ${row.name}`,
+        intervalValue: row.checkpoints[0].miles,
+        intervalUnit: "mi" as const,
+        intervalMiles: row.checkpoints[0].miles,
+        notes: "Scheduled mileage and month checkpoints; whichever comes first.",
+        sourceManualId: document.id,
+        sourcePageStart: page.pageNumber,
+        sourcePageEnd: page.pageNumber,
+        sourcePrintedPageLabel: page.printedPageLabel,
+        rawOcrContext: page.extractedText?.split("\n").find((line) =>
+          line.startsWith("|") && line.toLowerCase().includes(row.name.toLowerCase()),
+        ) ?? `${row.name}: ${row.action}; ${row.checkpoints.map((point) => `${point.miles} miles / ${point.months} months`).join(", ")}`,
+        scheduleCheckpoints: row.checkpoints,
+      })));
+      // This merged table cell is a repeating distance interval, not one of
+      // the absolute schedule checkpoints. Restrict it to the verified PDF.
+      const chainPage = document.sha256 === "24f49796bab2c3de18f3bcf794ebc7255e6d1328d573d2e647cbe7538d2b93a3"
+        ? pages.find((page) => page.pageNumber === 29) : undefined;
+      const chainLine = chainPage?.extractedText?.split("\n").find((line) =>
+        /^\|\s*drive chain\s*\|/i.test(line) && /clean and lubricate every\s+600\s+miles/i.test(line),
+      );
+      if (chainPage && !chainLine) throw new Error("The drive chain maintenance interval could not be read.");
+      const mergedFacts = chainLine && chainPage ? [{
+        name: "Clean and lubricate drive chain", intervalValue: 600,
+        intervalUnit: "mi" as const, intervalMiles: 600,
+        notes: "Repeating interval from the manual maintenance schedule.",
+        sourceManualId: document.id, sourcePageStart: 29, sourcePageEnd: 29,
+        sourcePrintedPageLabel: chainPage.printedPageLabel, rawOcrContext: chainLine,
+      }] : [];
+      const timeFacts = chainPage ? ["Fuel line", "Brake hose"].map((name) => {
+        const line = chainPage.extractedText?.split("\n").find((candidate) => {
+          const label = candidate.split("|")[1]?.replace(/^[\s*"“”]+/, "").trim();
+          return label?.toLowerCase() === name.toLowerCase() && /replace every two years/i.test(candidate);
+        });
+        if (!line) throw new Error(`The ${name.toLowerCase()} time interval could not be read.`);
+        return {
+          name: `Replace ${name}`, intervalValue: 24, intervalUnit: "months" as const,
+          intervalMiles: null, notes: "Replace every two years.",
+          sourceManualId: document.id, sourcePageStart: 29, sourcePageEnd: 29,
+          sourcePrintedPageLabel: chainPage.printedPageLabel, rawOcrContext: line,
+        };
+      }) : [];
+      const taskKey = (name: string) => name.toLowerCase().replace(/^change\b/, "replace").replace(/\s+/g, " ").trim();
+      const scheduleNames = new Set([...scheduleFacts, ...mergedFacts, ...timeFacts].map((fact) => taskKey(fact.name)));
       await dependencies.repository.upsertManualMaintenanceFacts(
         scope,
         document.id,
-        facts,
+        [...scheduleFacts, ...mergedFacts, ...timeFacts, ...facts.filter((fact) => !scheduleNames.has(taskKey(fact.name)))],
       );
     }
 
@@ -303,7 +357,7 @@ const defaultPageIngestionDependencies: PageIngestionDependencies = {
   repository: manualRepository,
   storage: manualStorage,
   pdfReader: createLocalPdfReader(),
-  ocr: new TesseractCliOcrAdapter(),
+  ocr: new DoclingOcrAdapter(),
 };
 
 const configuredJobs = new Map<string, Promise<ManualDocumentRecord>>();
